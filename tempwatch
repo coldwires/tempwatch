@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""tempwatch: logs the CPU temperature and warns when it gets dangerous.
+
+    tempwatch run [--danger C] [--interval S]   the logger (a systemd user service runs it)
+    tempwatch now                               one reading, printed
+    tempwatch --help
+
+Every --interval seconds (10) it reads the CPU temperature from the kernel's hwmon sensors and
+appends a line to <state>/<yyyy-mm-dd>.csv: time, cpu_c, mhz, load_pct. Daily logs older than
+7 days are deleted.
+
+At --danger C (100 on AMD, 90 on Intel unless given) it writes an "over" line to
+<state>/danger-events.csv and shows a critical notification, which stays until dismissed. While
+it stays hot the notification is refreshed every 5 minutes in place. Once the temperature is 5 C
+under the danger point again it writes "back below" with the peak and the seconds spent over.
+The danger log is never deleted. An "over" with nothing after it means the logger stopped while
+hot (a hang, a crash, a power cut). The next start says so in the log.
+
+<state> is $TEMPWATCH_STATE, else ~/.local/state/tempwatch.
+"""
+import argparse
+import datetime as dt
+import glob
+import os
+import subprocess
+import sys
+import time
+
+HWMON = os.environ.get("TEMPWATCH_HWMON", "/sys/class/hwmon")
+CPUFREQ = os.environ.get("TEMPWATCH_CPUFREQ", "/sys/devices/system/cpu")
+PROC_STAT = os.environ.get("TEMPWATCH_PROC_STAT", "/proc/stat")
+NOTIFY = os.environ.get("TEMPWATCH_NOTIFY", "notify-send")
+STATE = os.environ.get("TEMPWATCH_STATE", os.path.expanduser("~/.local/state/tempwatch"))
+KEEP_DAYS = 7
+REALERT_S = 300
+HYSTERESIS = 5
+DANGER_HEADER = "time,event,cpu_c,peak_c,seconds_over,mhz,load_pct"
+LOG_HEADER = "time,cpu_c,mhz,load_pct"
+
+# Which hwmon driver and which of its inputs is "the CPU", best first. Tdie is the die itself,
+# Tctl can carry an offset on some Ryzens, so Tdie wins when both exist.
+SENSORS = [("k10temp", ["Tdie", "Tctl"]), ("zenpower", ["Tdie", "Tctl"]),
+           ("coretemp", ["Package id 0"]), ("cpu_thermal", [None])]
+# Ryzen laptop chips run in the 90s under load by design (limit about 105 C), so 95 fired on
+# every big build.
+DEFAULT_DANGER = {"k10temp": 100, "zenpower": 100, "coretemp": 90}
+
+
+def _read(path):
+    with open(path) as f:
+        return f.read().strip()
+
+
+def find_sensor():
+    """(driver, path to tempN_input) for the CPU, or (None, None)."""
+    found = {}
+    for d in sorted(glob.glob(os.path.join(HWMON, "hwmon*"))):
+        try:
+            name = _read(os.path.join(d, "name"))
+        except OSError:
+            continue
+        inputs = {}
+        for inp in sorted(glob.glob(os.path.join(d, "temp*_input"))):
+            label_file = inp[:-len("input")] + "label"
+            label = _read(label_file) if os.path.exists(label_file) else None
+            inputs[label] = inp
+        found.setdefault(name, inputs)
+    for driver, labels in SENSORS:
+        inputs = found.get(driver)
+        if not inputs:
+            continue
+        for label in labels:
+            if label in inputs:
+                return driver, inputs[label]
+        return driver, next(iter(inputs.values()))
+    return None, None
+
+
+def read_temp(path):
+    return int(_read(path)) / 1000.0
+
+
+def read_mhz():
+    vals = []
+    for f in glob.glob(os.path.join(CPUFREQ, "cpu[0-9]*", "cpufreq", "scaling_cur_freq")):
+        try:
+            vals.append(int(_read(f)))
+        except (OSError, ValueError):
+            pass
+    return sum(vals) / len(vals) / 1000.0 if vals else None
+
+
+class Load:
+    """CPU load in percent between two calls, from the first line of /proc/stat."""
+    def __init__(self):
+        self.prev = self._sample()
+
+    @staticmethod
+    def _sample():
+        try:
+            parts = [int(x) for x in _read(PROC_STAT).splitlines()[0].split()[1:]]
+        except (OSError, ValueError, IndexError):
+            return None
+        idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+        return sum(parts), idle
+
+    def percent(self):
+        cur = self._sample()
+        prev, self.prev = self.prev, cur
+        if not cur or not prev or cur[0] == prev[0]:
+            return None
+        total, idle = cur[0] - prev[0], cur[1] - prev[1]
+        return 100.0 * (total - idle) / total
+
+
+def append(path, header, line):
+    new = not os.path.exists(path)
+    with open(path, "a") as f:
+        if new:
+            f.write(header + "\n")
+        f.write(line + "\n")
+        f.flush()
+        os.fsync(f.fileno())        # a hang must not take the last lines with it
+
+
+def fmt(v, digits=0):
+    return "" if v is None else f"{v:.{digits}f}"
+
+
+def last_event(path):
+    try:
+        with open(path) as f:
+            lines = [l for l in f.read().splitlines() if l and not l.startswith("time,")]
+    except OSError:
+        return None
+    return lines[-1].split(",") if lines else None
+
+
+def notify(title, body, replace_id=None):
+    cmd = [NOTIFY, "-u", "critical", "-a", "tempwatch", "-i", "dialog-warning", "-p"]
+    if replace_id:
+        cmd += ["-r", str(replace_id)]
+    try:
+        out = subprocess.run(cmd + [title, body], capture_output=True, text=True, timeout=10)
+        return out.stdout.strip() or replace_id
+    except (OSError, subprocess.TimeoutExpired):
+        return replace_id               # no notification daemon: the log still has it
+
+
+def prune(state):
+    cutoff = time.time() - KEEP_DAYS * 86400
+    for f in glob.glob(os.path.join(state, "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].csv")):
+        try:
+            if os.path.getmtime(f) < cutoff:
+                os.remove(f)
+        except OSError:
+            pass
+
+
+def run(args):
+    driver, path = find_sensor()
+    if not path:
+        sys.exit(f"tempwatch: no CPU temperature sensor under {HWMON}")
+    danger = args.danger if args.danger is not None else DEFAULT_DANGER.get(driver, 90)
+    os.makedirs(STATE, exist_ok=True)
+    with open(os.path.join(STATE, "danger"), "w") as f:      # the tray colours by this
+        f.write(f"{danger:g}\n")
+    events = os.path.join(STATE, "danger-events.csv")
+    now = dt.datetime.now()
+    prev = last_event(events)
+    if prev and len(prev) > 1 and prev[1] == "over":
+        append(events, DANGER_HEADER,
+               f"{now:%Y-%m-%d %H:%M:%S},stopped while over (found at start),,,,,")
+    print(f"tempwatch: {driver} {path}, danger at {danger} C, every {args.interval} s, logs in {STATE}",
+          flush=True)
+    load = Load()
+    over = None                     # {"start", "peak"} while at or above the danger point
+    note_id, last_note = None, 0.0
+    while True:
+        time.sleep(args.interval)
+        now = dt.datetime.now()
+        try:
+            c = read_temp(path)
+        except (OSError, ValueError):
+            driver, path = find_sensor()        # hwmon numbers can change on a driver reload
+            continue
+        mhz, pct = read_mhz(), load.percent()
+        append(os.path.join(STATE, f"{now:%Y-%m-%d}.csv"), LOG_HEADER,
+               f"{now:%H:%M:%S},{c:.0f},{fmt(mhz)},{fmt(pct)}")
+        if c >= danger:
+            if over is None:
+                over = {"start": now, "peak": c}
+                append(events, DANGER_HEADER,
+                       f"{now:%Y-%m-%d %H:%M:%S},over,{c:.0f},,,{fmt(mhz)},{fmt(pct)}")
+            over["peak"] = max(over["peak"], c)
+            if time.monotonic() - last_note >= REALERT_S or note_id is None:
+                note_id = notify(f"CPU hot: {c:.0f} C",
+                                 f"At or above {danger} C since {over['start']:%H:%M} "
+                                 f"(peak {over['peak']:.0f} C). Logged in {events}", note_id)
+                last_note = time.monotonic()
+        elif over is not None and c < danger - HYSTERESIS:
+            secs = (now - over["start"]).total_seconds()
+            append(events, DANGER_HEADER,
+                   f"{now:%Y-%m-%d %H:%M:%S},back below,{c:.0f},{over['peak']:.0f},{secs:.0f},"
+                   f"{fmt(mhz)},{fmt(pct)}")
+            over, note_id, last_note = None, None, 0.0
+        if now.minute == 0 and now.second < args.interval:
+            prune(STATE)
+
+
+def main():
+    p = argparse.ArgumentParser(prog="tempwatch", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run", help="log and warn (the service)")
+    r.add_argument("--danger", type=float, help="warn at this many C (default 100 AMD, 90 Intel)")
+    r.add_argument("--interval", type=float, default=10, help="seconds between readings (10)")
+    sub.add_parser("now", help="print one reading")
+    args = p.parse_args()
+    if args.cmd == "now":
+        driver, path = find_sensor()
+        if not path:
+            sys.exit(f"tempwatch: no CPU temperature sensor under {HWMON}")
+        print(f"{read_temp(path):.0f} C ({driver}), {fmt(read_mhz())} MHz")
+        return
+    prune(STATE)
+    run(args)
+
+
+if __name__ == "__main__":
+    main()
