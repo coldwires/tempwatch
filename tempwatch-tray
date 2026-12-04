@@ -1,93 +1,82 @@
 #!/usr/bin/env python3
 """tempwatch-tray: the CPU temperature as a number in the system tray.
 
-It reads the newest line of tempwatch's daily log every 5 seconds, so it shows nothing the
-logger did not record and needs no sensor access itself. Green under the warm point, orange
-from it, red at the danger point, grey "--" when the logger has not written for a minute.
-Hover for the clock speed, load and the last danger event. Click for the danger log and
-today's log. The warning itself comes from tempwatch, so it is shown with or without the tray.
+It shows the watcher's latest reading (<run>/now, in memory) every 2 seconds, so it needs no
+sensor access itself. Green under the warm point, orange from it, red at the danger point, grey
+"--" when the watcher has not written for 15 seconds. Hover for the clock speed, load and the
+last danger event. Click for the danger log. The warning itself comes from tempwatch, so it is
+shown with or without the tray.
 
-The danger point is the one the logger uses (it writes it to <state>/danger), and the warm
+The danger point is the one the watcher uses (it writes it to <run>/danger), and the warm
 point is 10 C under it.
 
 TEMPWATCH_TRAY_ONCE=1 prints what the icon would show and exits (for the tests).
 """
 import argparse
-import datetime as dt
 import os
 import subprocess
 import sys
+import time
 
 STATE = os.environ.get("TEMPWATCH_STATE", os.path.expanduser("~/.local/state/tempwatch"))
-POLL_MS = 5000
-STALE_S = 60
+RUN = os.environ.get("TEMPWATCH_RUN", os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "tempwatch"))
+POLL_MS = 2000
+STALE_S = 15
 COLORS = {"ok": "#1e8c46", "warm": "#d77800", "danger": "#c81e1e", "stale": "#808080"}
 
 
-def tail(path):
+def _read(path):
     try:
-        with open(path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - 512))
-            lines = [l for l in f.read().decode(errors="replace").splitlines() if l]
-        return lines[-1] if lines else ""
+        with open(path) as f:
+            return f.read().strip()
     except OSError:
         return ""
 
 
-def reading(now=None):
-    """(cpu_c, mhz, load_pct) from the newest log line, or None when stale or missing."""
-    now = now or dt.datetime.now()
-    p = tail(os.path.join(STATE, f"{now:%Y-%m-%d}.csv")).split(",")
-    if len(p) < 4 or not p[1].isdigit():
+def reading():
+    """(cpu_c, mhz, load_pct) from the watcher's latest reading, or None when stale or missing."""
+    p = _read(os.path.join(RUN, "now")).split(",")
+    if len(p) < 4 or not p[0].isdigit() or not p[1].isdigit():
         return None
-    try:
-        t = dt.datetime.combine(now.date(), dt.time.fromisoformat(p[0]))
-    except ValueError:
-        return None
-    if abs((now - t).total_seconds()) > STALE_S:
+    if abs(time.time() - int(p[0])) > STALE_S:
         return None
     num = lambda s: float(s) if s else None
     return int(p[1]), num(p[2]), num(p[3])
 
 
 def last_danger():
-    p = tail(os.path.join(STATE, "danger-events.csv")).split(",")
+    lines = _read(os.path.join(STATE, "danger-events.csv")).splitlines()
+    p = lines[-1].split(",") if lines else []
     return f"{p[0][5:16]} {p[1]}" if len(p) > 1 and p[0][:2] == "20" else ""
 
 
-def level(c, danger, warm):
-    if c is None:
-        return "stale"
-    return "danger" if c >= danger else "warm" if c >= warm else "ok"
-
-
-def describe(danger, warm):
-    r = reading()
-    c = r[0] if r else None
-    lv = level(c, danger, warm)
-    if r is None:
-        tip = "CPU temperature: the logger is not writing (systemctl --user status tempwatch)"
-    else:
-        tip = f"CPU {c} C"
-        if r[1]:
-            tip += f", {r[1] / 1000:.1f} GHz"
-        if r[2] is not None:
-            tip += f", load {r[2]:.0f}%"
-        d = last_danger()
-        if d:
-            tip += f"\nLast danger event: {d}"
-    return ("--" if c is None else str(c)), lv, tip
-
-
 def thresholds():
-    """(danger, warm) from the logger's <state>/danger, 90 when it has not written one yet."""
+    """(danger, warm) from the watcher's <run>/danger, 90 when it has not written one yet."""
     try:
-        with open(os.path.join(STATE, "danger")) as f:
-            danger = float(f.read().strip())
-    except (OSError, ValueError):
+        danger = float(_read(os.path.join(RUN, "danger")))
+    except ValueError:
         danger = 90.0
     return danger, danger - 10
+
+
+def describe():
+    danger, warm = thresholds()
+    r = reading()
+    if r is None:
+        return "--", "stale", "CPU temperature: the watcher is not running (systemctl --user status tempwatch)"
+    c, mhz, pct = r
+    lv = "danger" if c >= danger else "warm" if c >= warm else "ok"
+    tip = f"CPU {c} C"
+    if mhz:
+        tip += f", {mhz / 1000:.1f} GHz"
+    if pct is not None:
+        tip += f", load {pct:.0f}%"
+    tip += f"\nWarns at {danger:g} C"
+    d = last_danger()
+    if d:
+        tip += f". Last danger event: {d}"
+    return str(c), lv, tip
 
 
 def main():
@@ -95,7 +84,7 @@ def main():
                             formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
 
     if os.environ.get("TEMPWATCH_TRAY_ONCE"):
-        print("|".join(describe(*thresholds())))
+        print("|".join(describe()))
         return
 
     from PySide6.QtCore import QTimer, Qt
@@ -124,24 +113,26 @@ def main():
         p.end()
         return QIcon(pm)
 
+    shown = [None]
+
     def update():
-        text, lv, tip = describe(*thresholds())
-        tray.setIcon(icon(text, lv))
+        text, lv, tip = describe()
+        if (text, lv) != shown[0]:          # redraw only on a change: this runs every 2 s
+            tray.setIcon(icon(text, lv))
+            shown[0] = (text, lv)
         tray.setToolTip(tip)
 
-    def open_file(name):
-        path = os.path.join(STATE, name)
+    def open_danger_log():
+        path = os.path.join(STATE, "danger-events.csv")
         if os.path.exists(path):
             subprocess.Popen(["xdg-open", path])
         else:
-            tray.showMessage("tempwatch", f"No {name} yet.", QSystemTrayIcon.Information, 5000)
+            tray.showMessage("tempwatch", "No danger events yet.", QSystemTrayIcon.Information, 5000)
 
     menu = QMenu()
-    for label, name in (("Open danger log", lambda: "danger-events.csv"),
-                        ("Open today's log", lambda: f"{dt.date.today():%Y-%m-%d}.csv")):
-        act = QAction(label, menu)
-        act.triggered.connect(lambda _=False, n=name: open_file(n()))
-        menu.addAction(act)
+    act = QAction("Open danger log", menu)
+    act.triggered.connect(open_danger_log)
+    menu.addAction(act)
     menu.addSeparator()
     quit_act = QAction("Quit", menu)
     quit_act.triggered.connect(app.quit)

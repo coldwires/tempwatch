@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""tempwatch: logs the CPU temperature and warns when it gets dangerous.
+"""tempwatch: warns when the CPU temperature gets dangerous.
 
-    tempwatch run [--danger C] [--interval S]   the logger (a systemd user service runs it)
+    tempwatch run [--danger C] [--interval S]   the watcher (a systemd user service runs it)
     tempwatch now                               one reading, printed
     tempwatch --help
 
-Every --interval seconds (10) it reads the CPU temperature from the kernel's hwmon sensors and
-appends a line to <state>/<yyyy-mm-dd>.csv: time, cpu_c, mhz, load_pct. Daily logs older than
-7 days are deleted.
+Every --interval seconds (2) it reads the CPU temperature from the kernel's hwmon sensors and
+writes the reading to <run>/now, which the tray shows. <run> is in memory
+($XDG_RUNTIME_DIR/tempwatch), so the readings never touch the disk.
 
-At --danger C (100 on AMD, 90 on Intel unless given) it writes an "over" line to
-<state>/danger-events.csv and shows a critical notification, which stays until dismissed. While
-it stays hot the notification is refreshed every 5 minutes in place. Once the temperature is 5 C
-under the danger point again it writes "back below" with the peak and the seconds spent over.
-The danger log is never deleted. An "over" with nothing after it means the logger stopped while
-hot (a hang, a crash, a power cut). The next start says so in the log.
+At --danger C (100 on AMD, 90 on Intel unless given) it shows a critical notification, which
+stays until dismissed, and writes an "over" line to <state>/danger-events.csv. While it stays hot
+the notification is refreshed in place every 5 minutes. Once the temperature is 5 C under the
+danger point again it writes "back below" with the peak and the seconds spent over. An "over"
+with nothing after it means the watcher stopped while hot (a hang, a crash, a power cut), and
+the next start says so in that log. Only danger events are kept.
 
 <state> is $TEMPWATCH_STATE, else ~/.local/state/tempwatch.
 """
@@ -31,11 +31,11 @@ CPUFREQ = os.environ.get("TEMPWATCH_CPUFREQ", "/sys/devices/system/cpu")
 PROC_STAT = os.environ.get("TEMPWATCH_PROC_STAT", "/proc/stat")
 NOTIFY = os.environ.get("TEMPWATCH_NOTIFY", "notify-send")
 STATE = os.environ.get("TEMPWATCH_STATE", os.path.expanduser("~/.local/state/tempwatch"))
-KEEP_DAYS = 7
+RUN = os.environ.get("TEMPWATCH_RUN", os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "tempwatch"))
 REALERT_S = 300
 HYSTERESIS = 5
 DANGER_HEADER = "time,event,cpu_c,peak_c,seconds_over,mhz,load_pct"
-LOG_HEADER = "time,cpu_c,mhz,load_pct"
 
 # Which hwmon driver and which of its inputs is "the CPU", best first. Tdie is the die itself,
 # Tctl can carry an offset on some Ryzens, so Tdie wins when both exist.
@@ -120,7 +120,15 @@ def append(path, header, line):
             f.write(header + "\n")
         f.write(line + "\n")
         f.flush()
-        os.fsync(f.fileno())        # a hang must not take the last lines with it
+        os.fsync(f.fileno())        # a hang must not take the event with it
+
+
+def put(path, text):
+    """Replace a small file in one step, so the tray never reads half of it."""
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
 
 
 def fmt(v, digits=0):
@@ -144,17 +152,7 @@ def notify(title, body, replace_id=None):
         out = subprocess.run(cmd + [title, body], capture_output=True, text=True, timeout=10)
         return out.stdout.strip() or replace_id
     except (OSError, subprocess.TimeoutExpired):
-        return replace_id               # no notification daemon: the log still has it
-
-
-def prune(state):
-    cutoff = time.time() - KEEP_DAYS * 86400
-    for f in glob.glob(os.path.join(state, "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].csv")):
-        try:
-            if os.path.getmtime(f) < cutoff:
-                os.remove(f)
-        except OSError:
-            pass
+        return replace_id               # no notification daemon: the danger log still has it
 
 
 def run(args):
@@ -163,16 +161,16 @@ def run(args):
         sys.exit(f"tempwatch: no CPU temperature sensor under {HWMON}")
     danger = args.danger if args.danger is not None else DEFAULT_DANGER.get(driver, 90)
     os.makedirs(STATE, exist_ok=True)
-    with open(os.path.join(STATE, "danger"), "w") as f:      # the tray colours by this
-        f.write(f"{danger:g}\n")
+    os.makedirs(RUN, exist_ok=True)
+    put(os.path.join(RUN, "danger"), f"{danger:g}\n")          # the tray colours by this
+    now_file = os.path.join(RUN, "now")
     events = os.path.join(STATE, "danger-events.csv")
-    now = dt.datetime.now()
     prev = last_event(events)
     if prev and len(prev) > 1 and prev[1] == "over":
         append(events, DANGER_HEADER,
-               f"{now:%Y-%m-%d %H:%M:%S},stopped while over (found at start),,,,,")
-    print(f"tempwatch: {driver} {path}, danger at {danger} C, every {args.interval} s, logs in {STATE}",
-          flush=True)
+               f"{dt.datetime.now():%Y-%m-%d %H:%M:%S},stopped while over (found at start),,,,,")
+    print(f"tempwatch: {driver} {path}, danger at {danger:g} C, every {args.interval:g} s, "
+          f"danger log {events}", flush=True)
     load = Load()
     over = None                     # {"start", "peak"} while at or above the danger point
     note_id, last_note = None, 0.0
@@ -185,17 +183,16 @@ def run(args):
             driver, path = find_sensor()        # hwmon numbers can change on a driver reload
             continue
         mhz, pct = read_mhz(), load.percent()
-        append(os.path.join(STATE, f"{now:%Y-%m-%d}.csv"), LOG_HEADER,
-               f"{now:%H:%M:%S},{c:.0f},{fmt(mhz)},{fmt(pct)}")
+        put(now_file, f"{time.time():.0f},{c:.0f},{fmt(mhz)},{fmt(pct)}\n")
         if c >= danger:
             if over is None:
                 over = {"start": now, "peak": c}
                 append(events, DANGER_HEADER,
                        f"{now:%Y-%m-%d %H:%M:%S},over,{c:.0f},,,{fmt(mhz)},{fmt(pct)}")
             over["peak"] = max(over["peak"], c)
-            if time.monotonic() - last_note >= REALERT_S or note_id is None:
+            if note_id is None or time.monotonic() - last_note >= REALERT_S:
                 note_id = notify(f"CPU hot: {c:.0f} C",
-                                 f"At or above {danger} C since {over['start']:%H:%M} "
+                                 f"At or above {danger:g} C since {over['start']:%H:%M} "
                                  f"(peak {over['peak']:.0f} C). Logged in {events}", note_id)
                 last_note = time.monotonic()
         elif over is not None and c < danger - HYSTERESIS:
@@ -204,17 +201,15 @@ def run(args):
                    f"{now:%Y-%m-%d %H:%M:%S},back below,{c:.0f},{over['peak']:.0f},{secs:.0f},"
                    f"{fmt(mhz)},{fmt(pct)}")
             over, note_id, last_note = None, None, 0.0
-        if now.minute == 0 and now.second < args.interval:
-            prune(STATE)
 
 
 def main():
     p = argparse.ArgumentParser(prog="tempwatch", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    r = sub.add_parser("run", help="log and warn (the service)")
+    r = sub.add_parser("run", help="watch and warn (the service)")
     r.add_argument("--danger", type=float, help="warn at this many C (default 100 AMD, 90 Intel)")
-    r.add_argument("--interval", type=float, default=10, help="seconds between readings (10)")
+    r.add_argument("--interval", type=float, default=2, help="seconds between readings (2)")
     sub.add_parser("now", help="print one reading")
     args = p.parse_args()
     if args.cmd == "now":
@@ -223,7 +218,6 @@ def main():
             sys.exit(f"tempwatch: no CPU temperature sensor under {HWMON}")
         print(f"{read_temp(path):.0f} C ({driver}), {fmt(read_mhz())} MHz")
         return
-    prune(STATE)
     run(args)
 
 
