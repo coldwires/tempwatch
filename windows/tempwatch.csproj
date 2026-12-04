@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The console half: run, now, install, uninstall. Embeds the two PawnIO modules. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>Tempwatch</RootNamespace>
+    <AssemblyName>tempwatch</AssemblyName>
+    <Version>0.1.0</Version>
+    <Nullable>disable</Nullable>
+    <DebugType>none</DebugType>
+    <PlatformTarget>x64</PlatformTarget>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="src/Program.cs;src/Install.cs;src/Watcher.cs;src/Sensor.cs;src/PawnIO.cs;src/Decode.cs;src/Danger.cs;src/Paths.cs" />
+    <EmbeddedResource Include="modules/IntelMSR.bin" LogicalName="Tempwatch.modules.IntelMSR.bin" />
+    <EmbeddedResource Include="modules/AMDFamily17.bin" LogicalName="Tempwatch.modules.AMDFamily17.bin" />
+    <EmbeddedResource Include="../amd-tjmax.txt" LogicalName="Tempwatch.amd-tjmax.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

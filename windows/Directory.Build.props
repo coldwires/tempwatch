@@ -1,0 +1,10 @@
+<Project>
+  <!-- Build output lives outside the clone: $BUILDS/tempwatch/windows/Release holds the exes,
+       obj/ everything else. -->
+  <PropertyGroup>
+    <TwOut>$(BUILDS)/tempwatch/windows</TwOut>
+    <BaseIntermediateOutputPath>$(TwOut)/obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <OutputPath>$(TwOut)/$(Configuration)/</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+</Project>

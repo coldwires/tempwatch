@@ -1,0 +1,16 @@
+# AMD CPUs: the temperature each kind throttles at (Tjmax, "Max. Operating Temperature" on AMD's
+# product pages). AMD has no register that reports it, so tempwatch looks the CPU's model name up
+# here (Linux: "model name" in /proc/cpuinfo, Windows: ProcessorNameString). The first pattern
+# that matches wins. The danger point is 5 C under the value. --danger overrides it.
+#
+# The values are per family and were not checked chip by chip: where a family varies, the lower
+# value is used, so the warning comes early rather than late. Check your chip's page if it matters.
+#
+# pattern (a regular expression)        Tjmax
+X3D\b                                   89
+\b5\d{2}0X\b                            90
+\b6\d{3}(U|H|HS|HX)\b                   95
+\b[78]\d{3}(U|H|HS|HX)\b                100
+Ryzen AI                                100
+\b\d{4}(U|H|HS|HX)\b                    105
+.                                       95

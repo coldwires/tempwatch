@@ -1,0 +1,5 @@
+<Project>
+  <Target Name="TwNeedsBuilds" BeforeTargets="Restore;Build">
+    <Error Condition="'$(BUILDS)' == ''" Text="Set BUILDS: the output goes to %24BUILDS/tempwatch/windows, never into the clone." />
+  </Target>
+</Project>

@@ -15,9 +15,12 @@ machine() {   # machine NAME DRIVER LABEL...: a hwmon tree, cpufreq and /proc/st
   for l in "$@"; do echo "$l" > "$m/hwmon/hwmon1/temp${i}_label"; echo 50000 > "$m/hwmon/hwmon1/temp${i}_input"; i=$((i+1)); done
   echo 3000000 > "$m/cpu/cpu0/cpufreq/scaling_cur_freq"; echo 2000000 > "$m/cpu/cpu1/cpufreq/scaling_cur_freq"
   echo "cpu  100 0 100 800 0 0 0 0 0 0" > "$m/stat"
+  printf 'processor\t: 0\nmodel name\t: %s\n' "${MODEL:-AMD Ryzen 7 5800H with Radeon Graphics}" > "$m/cpuinfo"
 }
 use() { export TEMPWATCH_HWMON=$T/$1/hwmon TEMPWATCH_CPUFREQ=$T/$1/cpu TEMPWATCH_PROC_STAT=$T/$1/stat \
-               TEMPWATCH_STATE=$T/$1/state TEMPWATCH_RUN=$T/$1/run; }
+               TEMPWATCH_STATE=$T/$1/state TEMPWATCH_RUN=$T/$1/run TEMPWATCH_CPUINFO=$T/$1/cpuinfo; }
+danger_of() { "$D/tempwatch" run --interval 0.2 > "$T/$1.out" 2>&1 & local p=$!   # the start line, then stop
+  wait_for 'grep -q "danger at" "$T/$1.out"'; kill $p; wait $p 2>/dev/null; grep -o 'danger at [^,]*' "$T/$1.out"; }
 temp() { echo "$(( $2 * 1000 ))" > "$T/$1/hwmon/hwmon1/temp${3:-1}_input"; }
 wait_for() { for _ in $(seq 50); do eval "$1" 2>/dev/null && return 0; sleep 0.1; done; return 1; }
 EV() { echo "$TEMPWATCH_STATE/danger-events.csv"; }
@@ -61,10 +64,24 @@ echo "$(( $(date +%s) - 30 )),50,1000,5" > "$TEMPWATCH_RUN/now"
 o=$(tray); [[ $o == "--|stale|"* ]] && ok "a reading 30 s old shows grey --" || bad "stale: $o"
 rm "$TEMPWATCH_RUN/now"; o=$(tray); [[ $o == "--|stale|"* ]] && ok "no reading at all shows grey --" || bad "missing: $o"
 
-echo "5. Intel"
+echo "5. the danger point by model"
+MODEL="AMD Ryzen 9 3950X 16-Core Processor" machine desk k10temp Tctl; use desk
+[[ $(danger_of desk) == "danger at 90 C (AMD Ryzen 9 3950X 16-Core Processor throttles at 95 C)" ]] && ok "3950X: 5 under its 95" || bad "3950X: $(danger_of desk)"
+MODEL="AMD Ryzen 7 5800X3D 8-Core Processor" machine x3d k10temp Tctl; use x3d
+[[ $(danger_of x3d) == *"danger at 84 C"* ]] && ok "5800X3D: 5 under its 89" || bad "5800X3D: $(danger_of x3d)"
+TEMPWATCH_TJMAX=$T/missing machine notable k10temp Tctl; use notable
+[[ $(TEMPWATCH_TJMAX=$T/missing danger_of notable) == "danger at 90 C (throttle point unknown)" ]] && ok "no table: 90" || bad "no table: $(TEMPWATCH_TJMAX=$T/missing danger_of notable)"
+
+echo "6. Intel"
 machine intel coretemp "Package id 0" "Core 0"; use intel; temp intel 77 1
+echo 100000 > "$T/intel/hwmon/hwmon1/temp1_crit"
+[[ $(danger_of intel) == "danger at 90 C (the chip throttles at 100 C)" ]] && ok "10 under the chip's own 100 (tempN_crit)" || bad "intel crit: $(danger_of intel)"
+echo 105000 > "$T/intel/hwmon/hwmon1/temp1_crit"
+[[ $(danger_of intel) == *"danger at 95 C"* ]] && ok "a chip that throttles at 105 warns at 95" || bad "intel 105: $(danger_of intel)"
+rm "$T/intel/hwmon/hwmon1/temp1_crit"
+[[ $(danger_of intel) == *"danger at 90 C (throttle point unknown)"* ]] && ok "no tempN_crit: 90" || bad "intel no crit: $(danger_of intel)"
 "$D/tempwatch" run --interval 0.2 > /dev/null 2>&1 & P=$!
-wait_for '[ -s "$TEMPWATCH_RUN/danger" ]' && [[ $(cat "$TEMPWATCH_RUN/danger") == 90 ]] && ok "Intel danger point 90" || bad "intel danger: $(cat "$TEMPWATCH_RUN/danger" 2>&1)"
+wait_for '[ -s "$TEMPWATCH_RUN/danger" ]' && [[ $(cat "$TEMPWATCH_RUN/danger") == 90 ]] && ok "Intel danger point 90 written for the tray" || bad "intel danger: $(cat "$TEMPWATCH_RUN/danger" 2>&1)"
 wait_for 'grep -q ",77," "$TEMPWATCH_RUN/now"' && ok "reads Package id 0" || bad "intel now: $(cat "$TEMPWATCH_RUN/now" 2>&1)"
 kill $P; wait $P 2>/dev/null
 "$D/tempwatch" run --danger 60 --interval 0.2 > "$T/intel.out" 2>&1 & P=$!
@@ -72,7 +89,7 @@ wait_for 'grep -q "danger at 60 C" "$T/intel.out"' && ok "--danger overrides the
 kill $P; wait $P 2>/dev/null
 grep -q "every 2 s" <<<"$("$D/tempwatch" run --help; timeout 1 "$D/tempwatch" run 2>&1)" && ok "every 2 s by default" || bad "default interval"
 
-echo "6. no sensor"
+echo "7. no sensor"
 mkdir -p "$T/none/hwmon"; use none
 "$D/tempwatch" now > "$T/none.out" 2>&1; rc=$?
 [[ $rc != 0 ]] && grep -q "no CPU temperature sensor" "$T/none.out" && ok "says so and exits non-zero" || bad "rc $rc: $(cat "$T/none.out")"

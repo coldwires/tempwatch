@@ -9,12 +9,15 @@ Every --interval seconds (2) it reads the CPU temperature from the kernel's hwmo
 writes the reading to <run>/now, which the tray shows. <run> is in memory
 ($XDG_RUNTIME_DIR/tempwatch), so the readings never touch the disk.
 
-At --danger C (100 on AMD, 90 on Intel unless given) it shows a critical notification, which
-stays until dismissed, and writes an "over" line to <state>/danger-events.csv. While it stays hot
+At --danger C it shows a critical notification, which stays until dismissed, and writes an "over" line to <state>/danger-events.csv. While it stays hot
 the notification is refreshed in place every 5 minutes. Once the temperature is 5 C under the
 danger point again it writes "back below" with the peak and the seconds spent over. An "over"
 with nothing after it means the watcher stopped while hot (a hang, a crash, a power cut), and
 the next start says so in that log. Only danger events are kept.
+
+The danger point, unless --danger gives one: on Intel 10 C under the chip's own throttle point
+(coretemp's tempN_crit), on AMD 5 C under the throttle point of its model, from amd-tjmax.txt.
+90 when neither is known.
 
 <state> is $TEMPWATCH_STATE, else ~/.local/state/tempwatch.
 """
@@ -22,6 +25,7 @@ import argparse
 import datetime as dt
 import glob
 import os
+import re
 import subprocess
 import sys
 import time
@@ -29,6 +33,9 @@ import time
 HWMON = os.environ.get("TEMPWATCH_HWMON", "/sys/class/hwmon")
 CPUFREQ = os.environ.get("TEMPWATCH_CPUFREQ", "/sys/devices/system/cpu")
 PROC_STAT = os.environ.get("TEMPWATCH_PROC_STAT", "/proc/stat")
+CPUINFO = os.environ.get("TEMPWATCH_CPUINFO", "/proc/cpuinfo")
+TJMAX_TABLE = os.environ.get("TEMPWATCH_TJMAX", os.path.join(
+    os.path.dirname(os.path.realpath(__file__)), os.pardir, "amd-tjmax.txt"))
 NOTIFY = os.environ.get("TEMPWATCH_NOTIFY", "notify-send")
 STATE = os.environ.get("TEMPWATCH_STATE", os.path.expanduser("~/.local/state/tempwatch"))
 RUN = os.environ.get("TEMPWATCH_RUN", os.path.join(
@@ -41,9 +48,10 @@ DANGER_HEADER = "time,event,cpu_c,peak_c,seconds_over,mhz,load_pct"
 # Tctl can carry an offset on some Ryzens, so Tdie wins when both exist.
 SENSORS = [("k10temp", ["Tdie", "Tctl"]), ("zenpower", ["Tdie", "Tctl"]),
            ("coretemp", ["Package id 0"]), ("cpu_thermal", [None])]
-# Ryzen laptop chips run in the 90s under load by design (limit about 105 C), so 95 fired on
-# every big build.
-DEFAULT_DANGER = {"k10temp": 100, "zenpower": 100, "coretemp": 90}
+AMD_DRIVERS = ("k10temp", "zenpower")
+# Margins under the throttle point. AMD's is smaller because Ryzen laptop chips run in the 90s
+# under load by design: 95 fired on every big build of a 5800H (Tjmax 105).
+INTEL_MARGIN, AMD_MARGIN, FALLBACK_DANGER = 10, 5, 90
 
 
 def _read(path):
@@ -78,6 +86,47 @@ def find_sensor():
 
 def read_temp(path):
     return int(_read(path)) / 1000.0
+
+
+def amd_tjmax(model, table):
+    """The throttle point for an AMD model name from amd-tjmax.txt's text, first match wins."""
+    for line in table.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        pattern, value = line.rsplit(None, 1)
+        if re.search(pattern, model):
+            return int(value)
+    return None
+
+
+def cpu_model():
+    try:
+        for line in _read(CPUINFO).splitlines():
+            if line.startswith("model name"):
+                return line.split(":", 1)[1].strip()
+    except OSError:
+        pass
+    return ""
+
+
+def default_danger(driver, path):
+    """(danger point, why) when --danger is not given."""
+    if driver in AMD_DRIVERS:
+        try:
+            tj = amd_tjmax(cpu_model(), _read(TJMAX_TABLE))
+        except OSError:
+            tj = None
+        if tj:
+            return tj - AMD_MARGIN, f"{cpu_model()} throttles at {tj} C"
+    crit = path[:-len("input")] + "crit"
+    if os.path.exists(crit):
+        try:
+            tj = read_temp(crit)
+            return tj - INTEL_MARGIN, f"the chip throttles at {tj:.0f} C"
+        except (OSError, ValueError):
+            pass
+    return FALLBACK_DANGER, "throttle point unknown"
 
 
 def read_mhz():
@@ -159,7 +208,10 @@ def run(args):
     driver, path = find_sensor()
     if not path:
         sys.exit(f"tempwatch: no CPU temperature sensor under {HWMON}")
-    danger = args.danger if args.danger is not None else DEFAULT_DANGER.get(driver, 90)
+    if args.danger is not None:
+        danger, why = args.danger, "given"
+    else:
+        danger, why = default_danger(driver, path)
     os.makedirs(STATE, exist_ok=True)
     os.makedirs(RUN, exist_ok=True)
     put(os.path.join(RUN, "danger"), f"{danger:g}\n")          # the tray colours by this
@@ -169,7 +221,7 @@ def run(args):
     if prev and len(prev) > 1 and prev[1] == "over":
         append(events, DANGER_HEADER,
                f"{dt.datetime.now():%Y-%m-%d %H:%M:%S},stopped while over (found at start),,,,,")
-    print(f"tempwatch: {driver} {path}, danger at {danger:g} C, every {args.interval:g} s, "
+    print(f"tempwatch: {driver} {path}, danger at {danger:g} C ({why}), every {args.interval:g} s, "
           f"danger log {events}", flush=True)
     load = Load()
     over = None                     # {"start", "peak"} while at or above the danger point
