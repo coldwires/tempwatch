@@ -9,7 +9,7 @@
     <OutputPath>$(TwOut)/tests/</OutputPath>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="Tests.cs;../src/Decode.cs;../src/Danger.cs" />
+    <Compile Include="Tests.cs;../src/Decode.cs;../src/Danger.cs;../src/Tooltip.cs" />
     <EmbeddedResource Include="../../amd-tjmax.txt" LogicalName="amd-tjmax.txt" />
   </ItemGroup>
 </Project>

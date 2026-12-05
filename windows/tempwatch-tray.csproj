@@ -13,7 +13,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="src/TrayMain.cs;src/Tray.cs;src/Paths.cs;src/Danger.cs" />
+    <Compile Include="src/TrayMain.cs;src/Tray.cs;src/Tooltip.cs;src/Paths.cs;src/Danger.cs" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
   </ItemGroup>

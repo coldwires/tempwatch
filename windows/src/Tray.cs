@@ -56,7 +56,7 @@ namespace Tempwatch
                 var l = File.ReadAllLines(Paths.Events).LastOrDefault(x => x.StartsWith("20"));
                 if (l == null) return "";
                 var p = l.Split(',');
-                return p[0].Substring(5, 11) + " " + p[1];
+                return p[0].Substring(5, 11) + " " + Tooltip.Kind(p[1]);
             }
             catch (Exception) { return ""; }
         }
@@ -80,8 +80,10 @@ namespace Tempwatch
                 menu.Items.Add("Exit", null, (s, e) => { icon.Visible = false; Application.Exit(); });
                 icon.ContextMenuStrip = menu;
                 icon.Visible = true;
-                timer.Tick += (s, e) => Update();
-                Update();
+                // A failed update is skipped: an exception here would put a WinForms error dialog on screen
+                // every 2 seconds. The next tick tries again.
+                timer.Tick += (s, e) => { try { Update(); } catch (Exception) { } };
+                try { Update(); } catch (Exception) { }
                 timer.Start();
             }
 
@@ -105,11 +107,8 @@ namespace Tempwatch
                 }
                 if (text + bg.ToArgb() != shown) { SetIcon(text, bg); shown = text + bg.ToArgb(); }
 
-                string tip = r == null ? "CPU temperature: the watcher is not running"
-                    : $"CPU {r.Value.c} C, {r.Value.mhz / 1000:0.0} GHz, load {r.Value.load:0}%\nWarns at {danger.ToString(Inv)} C";
-                string ev = LastEvent();
-                if (r != null && ev != "") tip += ". Last: " + ev;
-                icon.Text = tip.Length > 127 ? tip.Substring(0, 127) : tip;
+                icon.Text = r == null ? Tooltip.Build(null, 0, 0, danger, "")
+                                      : Tooltip.Build(r.Value.c, r.Value.mhz, r.Value.load, danger, LastEvent());
 
                 if (r == null) return;
                 int t = r.Value.c;

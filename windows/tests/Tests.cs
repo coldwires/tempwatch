@@ -54,7 +54,18 @@ static class Tests
         Check(Near(Decode.DefaultDanger("Intel", 100), 90), "Intel: 10 under its register's 100, 90");
         Check(Near(Decode.DefaultDanger("AMD", null), 90), "throttle point unknown: 90");
 
-        Console.WriteLine("5. Danger events (danger 90)");
+        Console.WriteLine("5. Tray tooltip (Windows refuses more than 63 characters)");
+        string seen = Tooltip.Build(90, 2991, 100, 90, "12-05 04:47 over");
+        Check(seen.Length <= Tooltip.Max, $"the case that crashed the tray: {seen.Length} chars, \"{seen.Replace("\n", " / ")}\"");
+        string worst = Tooltip.Build(100, 3999, 100, 100, "12-05 04:47 " + Tooltip.Kind("stopped while over (found at start)"));
+        Check(worst.Length <= Tooltip.Max && worst.EndsWith("stopped"), $"worst case fits whole: {worst.Length} chars");
+        Check(Tooltip.Build(100, 3999, 100, 100.5, "12-05 04:47 cooled").Length <= Tooltip.Max, "a danger point with a decimal fits");
+        Check(Tooltip.Kind("back below") == "cooled" && Tooltip.Kind("over") == "over" &&
+              Tooltip.Kind("stopped while over (found at start)") == "stopped", "event names shortened");
+        Check(Tooltip.Clip(new string('x', 200)).Length == Tooltip.Max, "anything longer is cut at 63");
+        Check(Tooltip.Build(null, 0, 0, 90, "x") == "CPU temperature: watcher not running", "no reading: says so");
+
+        Console.WriteLine("6. Danger events (danger 90)");
         var t = new DangerTracker(90); var at = new DateTime(2026, 12, 4, 12, 0, 0);
         Check(t.Update(80, at) == DangerChange.None, "80: nothing");
         Check(t.Update(91, at.AddSeconds(2)) == DangerChange.Over && t.Start == at.AddSeconds(2), "91: over, start recorded");
