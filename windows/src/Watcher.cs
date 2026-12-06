@@ -118,18 +118,24 @@ namespace Tempwatch
             }
         }
 
-        // Replaced in one step, so the tray never reads half a file. If the tray has it open at that
-        // moment the replace fails, and the next reading tries again.
+        // Replaced in one step, so the tray never reads half a file. Something else may hold the file
+        // open for a moment (an antivirus scan, an older tray, a script): one retry, then the next
+        // reading tries again. No extra writes either way.
         static void Put(string path, string text)
         {
             string tmp = path + ".tmp";
-            try
+            for (int attempt = 0; attempt < 2; attempt++)
             {
-                File.WriteAllText(tmp, text);
-                if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+                try
+                {
+                    if (attempt == 0) File.WriteAllText(tmp, text);
+                    if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+                    return;
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                Thread.Sleep(50);
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
         }
     }
 }

@@ -133,7 +133,9 @@ namespace Tempwatch
             "  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>" +
             "<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>" +
             "<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>" +
-            "<Priority>7</Priority></Settings>\n" +
+            // Normal priority (4). Task Scheduler's default, 7, is below normal: at 100% CPU the
+            // watcher starved and readings stopped for up to 30 s, just when they matter.
+            "<Priority>4</Priority></Settings>\n" +
             $"  <Actions Context=\"Author\"><Exec><Command>{command}</Command><Arguments>{args}</Arguments></Exec></Actions>\n" +
             "</Task>\n";
 

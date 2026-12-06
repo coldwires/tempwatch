@@ -32,11 +32,23 @@ namespace Tempwatch
             return 0;
         }
 
+        static string lastText = "";
+
         // (cpu_c, mhz, load) from the watcher's latest reading, or null when missing or stale.
         public static (int c, double mhz, double load)? Latest()
         {
-            string[] p;
-            try { p = File.ReadAllText(Paths.Now).Trim().Split(','); } catch (Exception) { return null; }
+            // Opened so the watcher can still replace the file while it is open (File.ReadAllText
+            // blocks that). If the read fails anyway, the last good text is used: it turns stale,
+            // and so grey, only once it is StaleSeconds old, not on one unlucky read.
+            try
+            {
+                using (var fs = new FileStream(Paths.Now, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var r = new StreamReader(fs))
+                    lastText = r.ReadToEnd();
+            }
+            catch (FileNotFoundException) { lastText = ""; }
+            catch (Exception) { }
+            string[] p = lastText.Trim().Split(',');
             if (p.Length < 4 || !long.TryParse(p[0], out long at) || !int.TryParse(p[1], out int c)) return null;
             if (Math.Abs(DateTimeOffset.UtcNow.ToUnixTimeSeconds() - at) > StaleSeconds) return null;
             double.TryParse(p[2], NumberStyles.Float, Inv, out double mhz);
