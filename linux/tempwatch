@@ -9,15 +9,17 @@ Every --interval seconds (2) it reads the CPU temperature from the kernel's hwmo
 writes the reading to <run>/now, which the tray shows. <run> is in memory
 ($XDG_RUNTIME_DIR/tempwatch), so the readings never touch the disk.
 
-At --danger C it shows a critical notification, which stays until dismissed, and writes an "over" line to <state>/danger-events.csv. While it stays hot
-the notification is refreshed in place every 5 minutes. Once the temperature is 5 C under the
-danger point again it writes "back below" with the peak and the seconds spent over. An "over"
-with nothing after it means the watcher stopped while hot (a hang, a crash, a power cut), and
-the next start says so in that log. Only danger events are kept.
+At --danger C it writes an "over" line to <state>/danger-events.csv at once, and if the event
+lasts 30 s it shows a critical notification, which stays until dismissed: a short boost spike is
+normal, half a minute at the line means the cooling is not keeping up. While it stays hot the
+notification is refreshed in place every 5 minutes. Once the temperature is 5 C under the danger
+point again it writes "back below" with the peak and the seconds spent over. An "over" with
+nothing after it means the watcher stopped while hot (a hang, a crash, a power cut), and the next
+start says so in that log. Only danger events are kept.
 
-The danger point, unless --danger gives one: on Intel 10 C under the chip's own throttle point
-(coretemp's tempN_crit), on AMD 5 C under the throttle point of its model, from amd-tjmax.txt.
-90 when neither is known.
+The danger point, unless --danger gives one: 5 C under the chip's throttle point, read from
+coretemp's tempN_crit on Intel and looked up by model in amd-tjmax.txt on AMD. 90 when neither
+is known.
 
 <state> is $TEMPWATCH_STATE, else ~/.local/state/tempwatch.
 """
@@ -42,6 +44,7 @@ RUN = os.environ.get("TEMPWATCH_RUN", os.path.join(
     os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "tempwatch"))
 REALERT_S = 300
 HYSTERESIS = 5
+SUSTAIN_S = float(os.environ.get("TEMPWATCH_SUSTAIN", 30))   # the tests shorten it
 DANGER_HEADER = "time,event,cpu_c,peak_c,seconds_over,mhz,load_pct"
 
 # Which hwmon driver and which of its inputs is "the CPU", best first. Tdie is the die itself,
@@ -49,9 +52,10 @@ DANGER_HEADER = "time,event,cpu_c,peak_c,seconds_over,mhz,load_pct"
 SENSORS = [("k10temp", ["Tdie", "Tctl"]), ("zenpower", ["Tdie", "Tctl"]),
            ("coretemp", ["Package id 0"]), ("cpu_thermal", [None])]
 AMD_DRIVERS = ("k10temp", "zenpower")
-# Margins under the throttle point. AMD's is smaller because Ryzen laptop chips run in the 90s
-# under load by design: 95 fired on every big build of a 5800H (Tjmax 105).
-INTEL_MARGIN, AMD_MARGIN, FALLBACK_DANGER = 10, 5, 90
+# The margin under the throttle point, the same for both: laptop chips of either kind run in the
+# 80s and 90s under load by design (a 5800H, Tjmax 105, crossed 95 on every big build; an
+# i7-8550U, Tjmax 100, reached 90 within a minute of full load with a healthy fan).
+MARGIN, FALLBACK_DANGER = 5, 90
 
 
 def _read(path):
@@ -118,12 +122,12 @@ def default_danger(driver, path):
         except OSError:
             tj = None
         if tj:
-            return tj - AMD_MARGIN, f"{cpu_model()} throttles at {tj} C"
+            return tj - MARGIN, f"{cpu_model()} throttles at {tj} C"
     crit = path[:-len("input")] + "crit"
     if os.path.exists(crit):
         try:
             tj = read_temp(crit)
-            return tj - INTEL_MARGIN, f"the chip throttles at {tj:.0f} C"
+            return tj - MARGIN, f"the chip throttles at {tj:.0f} C"
         except (OSError, ValueError):
             pass
     return FALLBACK_DANGER, "throttle point unknown"
@@ -242,7 +246,8 @@ def run(args):
                 append(events, DANGER_HEADER,
                        f"{now:%Y-%m-%d %H:%M:%S},over,{c:.0f},,,{fmt(mhz)},{fmt(pct)}")
             over["peak"] = max(over["peak"], c)
-            if note_id is None or time.monotonic() - last_note >= REALERT_S:
+            sustained = (now - over["start"]).total_seconds() >= SUSTAIN_S
+            if sustained and (note_id is None or time.monotonic() - last_note >= REALERT_S):
                 note_id = notify(f"CPU hot: {c:.0f} C",
                                  f"At or above {danger:g} C since {over['start']:%H:%M} "
                                  f"(peak {over['peak']:.0f} C). Logged in {events}", note_id)

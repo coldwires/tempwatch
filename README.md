@@ -9,22 +9,25 @@ for a daily log.
 
 ## The danger point
 
-Each chip has a temperature it throttles at (Tjmax). tempwatch warns a little under it:
+Each chip has a temperature it throttles at (Tjmax). tempwatch warns 5 C under it:
 
-- **Intel**: 10 C under the throttle point the chip reports itself (Linux: coretemp's
-  `tempN_crit`, Windows: MSR 0x1A2). 90 C on most laptop chips.
-- **AMD**: 5 C under the throttle point of its model, looked up by name in
-  [`amd-tjmax.txt`](amd-tjmax.txt), since AMD chips do not report it. For example a Ryzen 7
-  5800H (throttles at 105 C) warns at 100 C, a Ryzen 9 3950X (95 C) at 90 C. The margin is
-  smaller than Intel's because Ryzen laptop chips run in the 90s under load by design.
+- **Intel**: the throttle point the chip reports itself (Linux: coretemp's `tempN_crit`,
+  Windows: MSR 0x1A2). An i7-8550U (100 C) warns at 95 C.
+- **AMD**: the throttle point of its model, looked up by name in
+  [`amd-tjmax.txt`](amd-tjmax.txt), since AMD chips do not report it. A Ryzen 7 5800H (105 C)
+  warns at 100 C, a Ryzen 9 3950X (95 C) at 90 C.
 - **Unknown**: 90 C.
 
-`--danger C` sets it yourself.
+`--danger C` sets it yourself. The margin is small on purpose: laptop chips of both makes run in
+the 80s and 90s under heavy load by design, and a warning that fires during normal work gets
+ignored.
 
-A warning starts when the temperature reaches the danger point and ends once it is 5 C under it,
-so a reading that hovers around the line is one event. Each event is logged with its peak and
-how long it lasted (`danger-events.csv`). An "over" line with nothing after it means tempwatch
-stopped while the CPU was hot: a hang, a crash or a power cut.
+A danger event starts when the temperature reaches the danger point and ends once it is 5 C
+under it, so a reading that hovers around the line is one event. Every event is logged at once,
+with its peak and how long it lasted (`danger-events.csv`). The warning on screen waits until an
+event has lasted 30 s: a short boost spike to the line is normal, half a minute there means the
+cooling is not keeping up. An "over" line with nothing after it means tempwatch stopped while
+the CPU was hot: a hang, a crash or a power cut.
 
 The tray number is green, orange from 10 C under the danger point, red at it, and a grey `--`
 when the watcher is not running.

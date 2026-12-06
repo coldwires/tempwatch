@@ -45,12 +45,13 @@ namespace Tempwatch
             return null;
         }
 
-        // Margins under the throttle point, the same on Linux. AMD's is smaller because Ryzen laptop
-        // chips run in the 90s under load by design: 95 fired on every big build of a 5800H (Tjmax 105).
-        public const int IntelMargin = 10, AmdMargin = 5, FallbackDanger = 90;
+        // The margin under the throttle point, the same for both vendors and on Linux: laptop chips of
+        // either kind run in the 80s and 90s under load by design (a 5800H, Tjmax 105, crossed 95 on
+        // every big build; an i7-8550U, Tjmax 100, reached 90 within a minute with a healthy fan).
+        public const int Margin = 5, FallbackDanger = 90;
 
         public static double DefaultDanger(string vendor, int? tjMax) =>
-            tjMax.HasValue ? tjMax.Value - (vendor == "AMD" ? AmdMargin : IntelMargin) : FallbackDanger;
+            tjMax.HasValue ? tjMax.Value - Margin : FallbackDanger;
 
         // MSR_RAPL_POWER_UNIT (0x606), bits 12:8: energy unit is 1 / 2^n joule.
         public static double RaplJoulesPerUnit(ulong raplPowerUnit)

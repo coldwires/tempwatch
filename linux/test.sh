@@ -32,17 +32,23 @@ temp amd 61 1; temp amd 55 2
 out=$("$D/tempwatch" now)
 [[ $out == "55 C (k10temp), 2500 MHz" ]] && ok "Tdie over Tctl and over the nvme sensor, mean clock: $out" || bad "now printed: $out"
 
-echo "2. readings in memory, one warning, the event logged"
+echo "2. readings in memory, one warning once it lasts, the event logged"
+export TEMPWATCH_SUSTAIN=1          # 30 s in real use
 "$D/tempwatch" run --interval 0.2 > "$T/amd.out" 2>&1 & P=$!
 wait_for 'grep -q ",55," "$TEMPWATCH_RUN/now"' && ok "latest reading in <run>/now" || bad "now file: $(cat "$TEMPWATCH_RUN/now" 2>&1)"
 [[ $(cat "$TEMPWATCH_RUN/danger") == 100 ]] && ok "AMD danger point 100, written for the tray" || bad "danger file: $(cat "$TEMPWATCH_RUN/danger" 2>&1)"
 [[ -z $(ls "$TEMPWATCH_STATE") ]] && ok "nothing on disk while all is well" || bad "state folder: $(ls "$TEMPWATCH_STATE")"
 temp amd 101 2
-wait_for 'grep -q ",over,101," "$(EV)"' && ok "over line at 101" || bad "no over line: $(cat "$(EV)" 2>&1)"
-temp amd 103 2; sleep 0.6; temp amd 97 2; sleep 0.6
-[[ $(grep -c . "$T/notify-calls") == 1 ]] && ok "one notification while hot, not one per reading" || bad "notify calls: $(cat "$T/notify-calls")"
+wait_for 'grep -q ",over,101," "$(EV)"' && ok "a spike is logged at once" || bad "no over line: $(cat "$(EV)" 2>&1)"
+temp amd 70 2
+wait_for 'grep -q ",back below,70,101," "$(EV)"' && [ ! -s "$T/notify-calls" ] && ok "a spike shorter than the sustain time: logged, no notification" || bad "spike: $(cat "$T/notify-calls" 2>&1)"
+temp amd 102 2
+wait_for 'tail -1 "$(EV)" | grep -q ",over,102,"'; sleep 0.4
+[ ! -s "$T/notify-calls" ] && ok "no notification before it has lasted" || bad "notified early: $(cat "$T/notify-calls")"
+temp amd 103 2; sleep 1.2; temp amd 97 2; sleep 0.6
+[[ $(grep -c . "$T/notify-calls") == 1 ]] && ok "one notification once it lasts, not one per reading" || bad "notify calls: $(cat "$T/notify-calls")"
 grep -q -- '-u critical' "$T/notify-calls" && ok "critical urgency, so it stays until dismissed" || bad "urgency: $(cat "$T/notify-calls")"
-! grep -q "back below" "$(EV)" && ok "97 is not back below yet (5 C under 100 needed)" || bad "closed too early"
+tail -1 "$(EV)" | grep -q ",over,102," && ok "97 is not back below yet (5 C under 100 needed)" || bad "closed too early: $(tail -1 "$(EV)")"
 temp amd 70 2
 wait_for 'grep -q ",back below,70,103," "$(EV)"' && ok "back below with peak 103" || bad "events: $(cat "$(EV)")"
 [[ $(ls "$TEMPWATCH_STATE") == danger-events.csv ]] && ok "only the danger log is kept" || bad "state folder: $(ls "$TEMPWATCH_STATE")"
@@ -75,9 +81,9 @@ TEMPWATCH_TJMAX=$T/missing machine notable k10temp Tctl; use notable
 echo "6. Intel"
 machine intel coretemp "Package id 0" "Core 0"; use intel; temp intel 77 1
 echo 100000 > "$T/intel/hwmon/hwmon1/temp1_crit"
-[[ $(danger_of intel) == "danger at 90 C (the chip throttles at 100 C)" ]] && ok "10 under the chip's own 100 (tempN_crit)" || bad "intel crit: $(danger_of intel)"
+[[ $(danger_of intel) == "danger at 95 C (the chip throttles at 100 C)" ]] && ok "5 under the chip's own 100 (tempN_crit), as on AMD" || bad "intel crit: $(danger_of intel)"
 echo 105000 > "$T/intel/hwmon/hwmon1/temp1_crit"
-[[ $(danger_of intel) == *"danger at 95 C"* ]] && ok "a chip that throttles at 105 warns at 95" || bad "intel 105: $(danger_of intel)"
+[[ $(danger_of intel) == *"danger at 100 C"* ]] && ok "a chip that throttles at 105 warns at 100" || bad "intel 105: $(danger_of intel)"
 rm "$T/intel/hwmon/hwmon1/temp1_crit"
 [[ $(danger_of intel) == *"danger at 90 C (throttle point unknown)"* ]] && ok "no tempN_crit: 90" || bad "intel no crit: $(danger_of intel)"
 "$D/tempwatch" run --interval 0.2 > /dev/null 2>&1 & P=$!

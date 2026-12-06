@@ -80,8 +80,8 @@ namespace Tempwatch
             Warning warning;
             IntPtr hicon = IntPtr.Zero;
             string shown = "";
-            bool hot;                                 // in a danger event, as the tray sees it
-            DateTime hotSince, dismissedAt = DateTime.MinValue;
+            DangerTracker tracker;                    // the danger event, as the tray sees it
+            DateTime dismissedAt = DateTime.MinValue;
 
             public TrayApp()
             {
@@ -124,22 +124,23 @@ namespace Tempwatch
 
                 if (r == null) return;
                 int t = r.Value.c;
-                if (t >= danger)
+                var now = DateTime.Now;
+                if (tracker == null || tracker.Danger != danger) tracker = new DangerTracker(danger);
+                var change = tracker.Update(t, now);
+                if (change == DangerChange.Over) dismissedAt = DateTime.MinValue;
+                // The icon turns red at once (above). The window waits until the event has lasted.
+                if (t >= danger && tracker.Sustained(now))
                 {
-                    if (!hot) { hot = true; hotSince = DateTime.Now; dismissedAt = DateTime.MinValue; }
                     bool open = warning != null && !warning.IsDisposed;
-                    if (open) warning.Show(t, danger, hotSince);
-                    else if ((DateTime.Now - dismissedAt).TotalMinutes >= RealertMinutes)
+                    if (open) warning.Show(t, danger, tracker.Start);
+                    else if ((now - dismissedAt).TotalMinutes >= RealertMinutes)
                     {
                         warning = new Warning(() => dismissedAt = DateTime.Now);
-                        warning.Show(t, danger, hotSince);
+                        warning.Show(t, danger, tracker.Start);
                     }
                 }
-                else if (hot && t < danger - DangerTracker.Hysteresis)
-                {
-                    hot = false;
-                    if (warning != null && !warning.IsDisposed) warning.Cooled(t);
-                }
+                else if (change == DangerChange.BackBelow && warning != null && !warning.IsDisposed)
+                    warning.Cooled(t);
             }
 
             void SetIcon(string text, Color bg)

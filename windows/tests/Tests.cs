@@ -51,7 +51,7 @@ static class Tests
         Tj("AMD Ryzen 7 6800H with Radeon Graphics", 95, 90);
         Tj("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", 100, 95);
         Tj("AMD Ryzen 9 7950X 16-Core Processor", 95, 90);
-        Check(Near(Decode.DefaultDanger("Intel", 100), 90), "Intel: 10 under its register's 100, 90");
+        Check(Near(Decode.DefaultDanger("Intel", 100), 95), "Intel: 5 under its register's 100, 95 (the same margin as AMD)");
         Check(Near(Decode.DefaultDanger("AMD", null), 90), "throttle point unknown: 90");
 
         Console.WriteLine("5. Tray tooltip (Windows refuses more than 63 characters)");
@@ -74,6 +74,20 @@ static class Tests
         Check(t.Update(92, at.AddSeconds(8)) == DangerChange.None, "92 again: the same event, not a second one");
         Check(t.Update(84, at.AddSeconds(10)) == DangerChange.BackBelow && !t.IsOver && Near(t.Peak, 97), "84: back below, peak kept");
         Check(t.Update(90, at.AddSeconds(12)) == DangerChange.Over && Near(t.Peak, 90), "90 exactly: a new event, fresh peak");
+
+        Console.WriteLine("7. The warning waits until an event has lasted 30 s");
+        var sus = new DangerTracker(95); var t0 = new DateTime(2026, 12, 5, 21, 0, 0);
+        sus.Update(96, t0);
+        Check(!sus.Sustained(t0.AddSeconds(10)), "10 s over: no warning yet (a boost spike)");
+        sus.Update(97, t0.AddSeconds(28));
+        Check(!sus.Sustained(t0.AddSeconds(29)), "29 s: still no warning");
+        Check(sus.Sustained(t0.AddSeconds(30)), "30 s: warn");
+        sus.Update(92, t0.AddSeconds(32));
+        Check(sus.Sustained(t0.AddSeconds(33)), "a dip to 92 (inside the 5 C band) is the same event: still sustained");
+        sus.Update(89, t0.AddSeconds(40));
+        Check(!sus.IsOver && !sus.Sustained(t0.AddSeconds(41)), "back below 90: over, no warning");
+        sus.Update(96, t0.AddSeconds(50));
+        Check(!sus.Sustained(t0.AddSeconds(60)), "a new event starts its own 30 s");
 
         Console.WriteLine(failed == 0 ? "ALL PASSED" : "SOME FAILED");
         return failed == 0 ? 0 : 1;

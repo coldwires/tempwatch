@@ -8,9 +8,16 @@ namespace Tempwatch
     public sealed class DangerTracker
     {
         public const double Hysteresis = 5;
+        // A warning waits until an event has lasted this long: a short boost spike to the line is
+        // normal, half a minute there means the cooling is not keeping up. The log does not wait.
+        public const double SustainSeconds = 30;
         readonly double danger;
 
         public DangerTracker(double danger) { this.danger = danger; }
+
+        public double Danger => danger;
+
+        public bool Sustained(DateTime now) => IsOver && (now - Start).TotalSeconds >= SustainSeconds;
 
         public bool IsOver { get; private set; }
         public DateTime Start { get; private set; }

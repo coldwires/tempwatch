@@ -20,8 +20,9 @@ namespace Tempwatch
 
 Every --interval seconds (2) it reads the CPU temperature through the PawnIO driver
 (https://pawnio.eu, installed separately, or by install --with-pawnio) and writes the reading to
-%ProgramData%\tempwatch\now for the tray. At --danger C (10 C under the chip's throttle point on
-Intel, 5 C under its model's throttle point from amd-tjmax.txt on AMD) it logs the event to %ProgramData%\tempwatch\danger-events.csv, and the tray
+%ProgramData%\tempwatch\now for the tray. At --danger C (5 C under the chip's throttle point:
+Intel's own register, or the model's entry in amd-tjmax.txt on AMD) it logs the event to
+%ProgramData%\tempwatch\danger-events.csv at once, and once the event has lasted 30 s the tray
 shows a warning that stays until dismissed. --log-days N also keeps a daily log (every 10 s, with
 the busiest process) for N days, for chasing a machine's hangs. Off by default.";
 
